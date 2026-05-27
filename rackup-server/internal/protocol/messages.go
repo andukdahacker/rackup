@@ -106,6 +106,8 @@ type TurnCompletePayload struct {
 	RecordThis             bool               `json:"recordThis"`              // true when RECORD THIS moment detected
 	RecordThisSubtext      string             `json:"recordThisSubtext"`       // descriptive text for the alert
 	RecordThisTargetHash   string             `json:"recordThisTargetHash"`    // player to exclude from alert
+	TrapCardActivated      bool               `json:"trapCardActivated"`       // true when this missed shot triggered an active Trap Card
+	TrapCardDeployerHash   string             `json:"trapCardDeployerHash"`    // device hash of player whose trap was triggered
 }
 
 // LeaderboardEntry represents a single player's ranking in the leaderboard.
@@ -117,6 +119,21 @@ type LeaderboardEntry struct {
 	StreakLabel   string `json:"streakLabel"`
 	Rank         int    `json:"rank"`
 	RankChanged  bool   `json:"rankChanged"`
+	// ActiveEffects lists status flags currently applied to the player
+	// (e.g. "off_handed"). Surfaced on every leaderboard broadcast so a
+	// reconnecting client can render statuses without replaying history.
+	ActiveEffects []string `json:"activeEffects,omitempty"`
+}
+
+// EffectResultPayload describes the outcome of an item effect deployment so
+// clients can update score, streak, and status displays without inspecting
+// the leaderboard diff. Maps are keyed by player device ID hash.
+// SYNC WITH: rackup/lib/core/protocol/messages.dart (EffectResultPayload)
+type EffectResultPayload struct {
+	EffectType    string              `json:"effectType"`
+	ScoreChanges  map[string]int      `json:"scoreChanges,omitempty"`
+	StreakChanges map[string]int      `json:"streakChanges,omitempty"`
+	StatusEffects map[string][]string `json:"statusEffects,omitempty"`
 }
 
 // ItemDeployPayload is the client→server payload for item.deploy.
@@ -127,10 +144,16 @@ type ItemDeployPayload struct {
 
 // ItemDeployedPayload is the server→client payload for item.deployed (broadcast).
 type ItemDeployedPayload struct {
-	Item        string             `json:"item"`
-	DeployerID  string             `json:"deployerId"`
-	TargetID    string             `json:"targetId,omitempty"`
-	Leaderboard []LeaderboardEntry `json:"leaderboard"`
+	Item         string               `json:"item"`
+	DeployerID   string               `json:"deployerId"`
+	TargetID     string               `json:"targetId,omitempty"`
+	Leaderboard  []LeaderboardEntry   `json:"leaderboard"`
+	EffectResult *EffectResultPayload `json:"effectResult,omitempty"`
+	// CascadeProfile drives client-side cinematic timing for item
+	// deployments. Defaults to "routine"; Blue Shell sets "spicy" so the
+	// existing Eruption-pattern overlays fire on impact (Story 5.3 AC#1,
+	// review fix #4).
+	CascadeProfile string `json:"cascadeProfile,omitempty"`
 }
 
 // ItemFizzledPayload is the server→client payload for item.fizzled (deployer only).

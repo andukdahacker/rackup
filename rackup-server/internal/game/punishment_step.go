@@ -26,8 +26,29 @@ func (s *PunishmentStep) Execute(ctx *ChainContext) error {
 	// Determine tier from game progression.
 	tier := TierForProgression(ctx.gameState.CurrentRound, ctx.gameState.RoundCount)
 
+	// Trap Card branch: if an active trap is set and the missing player
+	// is NOT the deployer who set it, escalate to spicy tier. The trap
+	// is consumed only AFTER a successful (non-empty) deck draw — see
+	// Story 5.3 review fix #7 — so an exhausted spicy deck does not
+	// silently swallow the deployer's investment.
+	// The deployer is exempt from triggering their own trap. (FR36f.)
+	trapPending := false
+	var trapDeployer string
+	if trap := ctx.gameState.ActiveTrapCard; trap != nil && trap.DeployerHash != ctx.ShooterHash {
+		tier = TierSpicy
+		trapPending = true
+		trapDeployer = trap.DeployerHash
+	}
+
 	// Draw punishment.
 	text, tierTag := s.Deck.Draw(tier)
+
+	// Only commit the trap activation if we actually drew something.
+	if trapPending && text != "" {
+		ctx.TrapCardActivated = true
+		ctx.TrapCardDeployerHash = trapDeployer
+		ctx.gameState.ActiveTrapCard = nil
+	}
 
 	ctx.Punishment = text
 	ctx.PunishmentTier = tierTag
@@ -47,7 +68,12 @@ func (s *PunishmentStep) Execute(ctx *ChainContext) error {
 
 	currentPri := cascadePriority[ctx.CascadeProfile]
 	targetPri := cascadePriority[targetProfile]
-	if targetPri > currentPri {
+	// Never override "triple_points" — the final-3-rounds cinematic takes
+	// precedence over a per-shot cascade upgrade. Same rule that
+	// StreakUpdateStep already applies; extending it here keeps a
+	// trap-fired spicy escalation from silently demoting the
+	// triple-points overlay during the closing rounds (review fix #6).
+	if targetPri > currentPri && ctx.CascadeProfile != "triple_points" {
 		ctx.CascadeProfile = targetProfile
 	}
 

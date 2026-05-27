@@ -34,9 +34,11 @@ class LeaderboardBloc extends Bloc<LeaderboardEvent, LeaderboardState> {
   }
 
   /// Pure data refresh: replace entries without triggering shooter highlight,
-  /// streak milestone, shuffle animations, or cascade timing changes. Used
-  /// by item deployment / fizzle which need current rankings but should not
-  /// re-fire turn-completion side effects.
+  /// streak milestone, or cascade timing changes. Used by item deployment /
+  /// fizzle which need current rankings but should not re-fire turn-completion
+  /// side effects. When [LeaderboardRefreshed.shuffleOnRankChange] is true the
+  /// bloc still surfaces a shuffle if any entry's rank changed (Story 5.3,
+  /// Score Steal / Reverse animation).
   void _onLeaderboardRefreshed(
     LeaderboardRefreshed event,
     Emitter<LeaderboardState> emit,
@@ -47,13 +49,16 @@ class LeaderboardBloc extends Bloc<LeaderboardEvent, LeaderboardState> {
       _ => const [],
     };
 
+    final shuffle = event.shuffleOnRankChange &&
+        event.entries.any((e) => e.rankChanged);
+
     emit(LeaderboardActive(
       entries: event.entries,
       previousEntries: previousEntries,
       shooterHash: '',
       streakMilestone: false,
-      cascadeProfile: 'routine',
-      shuffleOccurred: false,
+      cascadeProfile: event.cascadeProfile,
+      shuffleOccurred: shuffle,
     ));
   }
 }

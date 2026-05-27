@@ -39,6 +39,7 @@ LeaderboardEntry mapToLeaderboardEntry(LeaderboardEntryPayload payload) {
     streakLabel: payload.streakLabel,
     rank: payload.rank,
     rankChanged: payload.rankChanged,
+    activeEffects: payload.activeEffects,
   );
 }
 

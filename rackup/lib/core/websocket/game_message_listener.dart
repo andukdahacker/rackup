@@ -95,6 +95,8 @@ class GameMessageListener {
             cascadeProfile: payload.cascadeProfile,
             isTriplePoints: payload.isTriplePoints,
             punishment: payload.punishment,
+            trapCardActivated: payload.trapCardActivated,
+            trapCardDeployerHash: payload.trapCardDeployerHash,
           ));
 
           // Dispatch leaderboard update to LeaderboardBloc.
@@ -152,10 +154,20 @@ class GameMessageListener {
           // Refresh leaderboard rankings for all players. Use the
           // dedicated `LeaderboardRefreshed` event so we do NOT misuse
           // shooterHash/cascadeProfile/streakMilestone fields that drive
-          // turn-completion side effects (shuffle/streak sounds).
+          // turn-completion side effects (shuffle/streak sounds). Pass
+          // `shuffleOnRankChange: true` so offensive items that shift
+          // rankings (Score Steal / Reverse) still drive the shuffle
+          // animation outside of a turn-complete cycle.
           if (leaderboardEntries.isNotEmpty && !leaderboardBloc.isClosed) {
             leaderboardBloc.add(
-              LeaderboardRefreshed(entries: leaderboardEntries),
+              LeaderboardRefreshed(
+                entries: leaderboardEntries,
+                shuffleOnRankChange: true,
+                // Propagate the server-supplied cascade profile so item
+                // deployments can trigger the Eruption-pattern overlays
+                // (e.g. Blue Shell -> "spicy"). Story 5.3 review fix #4.
+                cascadeProfile: payload.cascadeProfile,
+              ),
             );
           }
 
@@ -284,7 +296,25 @@ class GameMessageListener {
       ));
     }
 
-    // 1b. Punishment event (after missed score, before streak).
+    // 1b. Trap Card trigger (before punishment so the chain reads naturally
+    // in the feed: trap fires → punishment text). Story 5.3 / FR36f.
+    if (payload.trapCardActivated) {
+      var deployerName = 'Player';
+      for (final entry in payload.leaderboard) {
+        if (entry.deviceIdHash == payload.trapCardDeployerHash) {
+          deployerName = entry.displayName;
+          break;
+        }
+      }
+      eventFeedCubit.addEvent(EventFeedItem(
+        id: 'trap-${now.microsecondsSinceEpoch}',
+        text: '$shooterName triggered $deployerName\'s Trap Card!',
+        category: EventFeedCategory.item,
+        timestamp: now,
+      ));
+    }
+
+    // 1c. Punishment event (after missed score, before streak).
     if (payload.punishment != null) {
       eventFeedCubit.addEvent(EventFeedItem(
         id: 'punishment-${now.microsecondsSinceEpoch}',
@@ -354,14 +384,16 @@ class GameMessageListener {
     // - Mission completions (Epic 6): EventFeedCategory.mission
   }
 
-  /// Generates event feed entry for item deployment.
+  /// Generates event feed entry for item deployment. When the broadcast
+  /// carries an [EffectResultPayload] (Story 5.3 offensive items), produces
+  /// item-specific text describing the outcome instead of the generic
+  /// "deployed X on Y" message.
   static void _generateItemDeployedEvent(
     ItemDeployedPayload payload,
     EventFeedCubit eventFeedCubit,
   ) {
     final now = DateTime.now();
 
-    // Resolve deployer name from leaderboard.
     var deployerName = 'Player';
     for (final entry in payload.leaderboard) {
       if (entry.deviceIdHash == payload.deployerId) {
@@ -370,23 +402,21 @@ class GameMessageListener {
       }
     }
 
-    final itemMeta = Item.registry[payload.item];
-    final itemName = itemMeta?.displayName ?? payload.item;
-
-    final String text;
+    var targetName = 'Player';
     if (payload.targetId != null) {
-      // Resolve target name from leaderboard.
-      var targetName = 'Player';
       for (final entry in payload.leaderboard) {
         if (entry.deviceIdHash == payload.targetId) {
           targetName = entry.displayName;
           break;
         }
       }
-      text = '$deployerName deployed $itemName on $targetName!';
-    } else {
-      text = '$deployerName deployed $itemName!';
     }
+
+    final text = _eventFeedTextForDeploy(
+      payload: payload,
+      deployerName: deployerName,
+      targetName: targetName,
+    );
 
     eventFeedCubit.addEvent(EventFeedItem(
       id: 'deploy-${now.microsecondsSinceEpoch}',
@@ -394,6 +424,52 @@ class GameMessageListener {
       category: EventFeedCategory.item,
       timestamp: now,
     ));
+  }
+
+  /// Returns the event feed text for an item deployment. Visible for testing.
+  @visibleForTesting
+  static String eventFeedTextForDeployForTest({
+    required ItemDeployedPayload payload,
+    required String deployerName,
+    required String targetName,
+  }) =>
+      _eventFeedTextForDeploy(
+        payload: payload,
+        deployerName: deployerName,
+        targetName: targetName,
+      );
+
+  static String _eventFeedTextForDeploy({
+    required ItemDeployedPayload payload,
+    required String deployerName,
+    required String targetName,
+  }) {
+    final effect = payload.effectResult;
+    if (effect != null) {
+      switch (effect.effectType) {
+        case ItemTypes.blueShell:
+          final delta = effect.scoreChanges[payload.targetId] ?? 0;
+          return '$targetName hit by Blue Shell! '
+              '${delta != 0 ? '$delta points + ' : ''}'
+              'off-handed next turn';
+        case ItemTypes.scoreSteal:
+          final amount = effect.scoreChanges[payload.deployerId] ?? 0;
+          return '$deployerName stole $amount points from $targetName!';
+        case ItemTypes.streakBreaker:
+          return '$targetName\'s streak broken by $deployerName!';
+        case ItemTypes.reverse:
+          return '$deployerName and $targetName swapped scores!';
+        case ItemTypes.trapCard:
+          return '$deployerName set a Trap Card... \u{1F440}';
+      }
+    }
+
+    final itemMeta = Item.registry[payload.item];
+    final itemName = itemMeta?.displayName ?? payload.item;
+    if (payload.targetId != null) {
+      return '$deployerName deployed $itemName on $targetName!';
+    }
+    return '$deployerName deployed $itemName!';
   }
 
   /// Cancels the message subscription.

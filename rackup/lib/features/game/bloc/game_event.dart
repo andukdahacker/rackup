@@ -62,6 +62,8 @@ class GameTurnCompleted extends GameEvent {
     this.cascadeProfile = 'routine',
     this.isTriplePoints = false,
     this.punishment,
+    this.trapCardActivated = false,
+    this.trapCardDeployerHash = '',
   });
 
   /// The shooter's device ID hash.
@@ -106,6 +108,12 @@ class GameTurnCompleted extends GameEvent {
   /// Punishment drawn this turn (null for MADE shots).
   final PunishmentPayload? punishment;
 
+  /// True when this missed shot triggered an active Trap Card (Story 5.3).
+  final bool trapCardActivated;
+
+  /// Device ID hash of the player whose Trap Card was triggered.
+  final String trapCardDeployerHash;
+
   @override
   List<Object?> get props => [
         shooterHash,
@@ -122,6 +130,8 @@ class GameTurnCompleted extends GameEvent {
         cascadeProfile,
         isTriplePoints,
         punishment,
+        trapCardActivated,
+        trapCardDeployerHash,
       ];
 }
 
@@ -135,6 +145,7 @@ class LeaderboardEntry extends Equatable {
     required this.streakLabel,
     required this.rank,
     this.rankChanged = false,
+    this.activeEffects = const [],
   });
 
   final String deviceIdHash;
@@ -145,9 +156,20 @@ class LeaderboardEntry extends Equatable {
   final int rank;
   final bool rankChanged;
 
+  /// Status flags currently applied to the player (e.g. "off_handed").
+  final List<String> activeEffects;
+
   @override
-  List<Object?> get props =>
-      [deviceIdHash, displayName, score, streak, streakLabel, rank, rankChanged];
+  List<Object?> get props => [
+        deviceIdHash,
+        displayName,
+        score,
+        streak,
+        streakLabel,
+        rank,
+        rankChanged,
+        activeEffects,
+      ];
 }
 
 /// Game end confirmation received from server (safety net).

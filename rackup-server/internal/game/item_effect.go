@@ -50,11 +50,64 @@ var DeckWithoutBlueshell = []string{
 	ItemTrapCard, ItemReverse, ItemImmunity, ItemMulligan, ItemWildcard,
 }
 
+// EffectResult carries the outcome of an ItemEffect.Execute() call so room.go
+// can include effect details in the item.deployed broadcast. The execute
+// method itself mutates GameState; EffectResult is purely a description of
+// what changed (for clients to render).
+//
+// Maps are keyed by the player's device ID hash. StatusEffects uses []string
+// so multiple simultaneous statuses can stack on a single player (e.g.
+// "off_handed" + "shielded" in future stories).
+type EffectResult struct {
+	EffectType    string              // item type constant (e.g. ItemBlueshell)
+	ScoreChanges  map[string]int      // device hash -> score delta
+	StreakChanges map[string]int      // device hash -> streak delta (negative on reset)
+	StatusEffects map[string][]string // device hash -> active status flags
+}
+
 // ItemEffect defines the interface for item execution (Stories 5.3/5.4).
+//
+// Implementations live in the `items` subpackage and register themselves into
+// the global registry via init(). The execute method MUST mutate the supplied
+// GameState directly and return an EffectResult describing what changed (for
+// the broadcast). Returning a non-nil error fails the deploy and prevents
+// any partial state from being broadcast.
 type ItemEffect interface {
-	Execute(gs *GameState, userHash string, targetHash string) error
+	Execute(gs *GameState, userHash string, targetHash string) (*EffectResult, error)
 	RequiresTarget() bool
 	RequiresVote() bool
+}
+
+// itemEffectRegistry maps item type constants to ItemEffect implementations.
+// Populated via RegisterItemEffect, called from items/*.init().
+var itemEffectRegistry = map[string]ItemEffect{}
+
+// RegisterItemEffect installs an effect implementation for the given item type.
+// Intended to be called from init() of files in the items subpackage.
+//
+// Panics if the item type is already registered. Duplicate registrations
+// almost always indicate a copy-paste mistake or two effect files claiming
+// the same item; failing loud at startup is preferable to silently picking
+// whichever init() ran last (Story 5.3 review fix #10).
+func RegisterItemEffect(itemType string, effect ItemEffect) {
+	if _, exists := itemEffectRegistry[itemType]; exists {
+		panic("game: duplicate item effect registration for type " + itemType)
+	}
+	itemEffectRegistry[itemType] = effect
+}
+
+// LookupItemEffect returns the registered effect for an item type.
+// Returns (nil, false) when no effect is registered (e.g. items not yet
+// implemented in story 5.3/5.4).
+func LookupItemEffect(itemType string) (ItemEffect, bool) {
+	effect, ok := itemEffectRegistry[itemType]
+	return effect, ok
+}
+
+// TrapCardState tracks an active Trap Card waiting to fire on the next
+// missed shot from any player other than the deployer.
+type TrapCardState struct {
+	DeployerHash string
 }
 
 // ItemRequiresTarget returns whether the given item type requires a target player on deployment.

@@ -122,6 +122,139 @@ func newTestGameState() *GameState {
 	return NewGameState(players, slots, 10, "hash-a")
 }
 
+func TestProcessShot_ClearsOffHandedFlag(t *testing.T) {
+	gs := newTestGameState()
+	shooter := gs.CurrentShooterDeviceIDHash() // hash-a
+
+	gs.Players[shooter].OffHanded = true
+
+	if _, err := gs.ProcessShot(shooter, "made"); err != nil {
+		t.Fatalf("ProcessShot error: %v", err)
+	}
+	if gs.Players[shooter].OffHanded {
+		t.Error("expected OffHanded flag to be cleared after the off-handed shot")
+	}
+}
+
+func TestUndoLastShot_RestoresOffHandedFlag(t *testing.T) {
+	gs := newTestGameState()
+	shooter := gs.CurrentShooterDeviceIDHash()
+
+	gs.Players[shooter].OffHanded = true
+	if _, err := gs.ProcessShot(shooter, "missed"); err != nil {
+		t.Fatalf("ProcessShot error: %v", err)
+	}
+	if gs.Players[shooter].OffHanded {
+		t.Fatal("precondition: OffHanded should have been cleared by ProcessShot")
+	}
+	if err := gs.UndoLastShot(); err != nil {
+		t.Fatalf("UndoLastShot error: %v", err)
+	}
+	if !gs.Players[shooter].OffHanded {
+		t.Error("expected OffHanded to be restored after undo")
+	}
+}
+
+func TestCalculateLeaderboard_ActiveEffectsIncludesOffHanded(t *testing.T) {
+	gs := newTestGameState()
+	// hash-a (slot 1) and hash-c (slot 3) are non-referees; hash-b is referee.
+	gs.Players["hash-a"].OffHanded = true
+
+	entries := gs.CalculateLeaderboard(nil)
+	var foundOff bool
+	for _, e := range entries {
+		if e.DeviceIDHash == "hash-a" {
+			for _, eff := range e.ActiveEffects {
+				if eff == "off_handed" {
+					foundOff = true
+				}
+			}
+		}
+		if e.DeviceIDHash == "hash-c" && len(e.ActiveEffects) != 0 {
+			t.Errorf("expected hash-c to have no active effects, got %v", e.ActiveEffects)
+		}
+	}
+	if !foundOff {
+		t.Error("expected hash-a to have 'off_handed' in ActiveEffects")
+	}
+}
+
+// TestCalculateLeaderboard_ActiveEffectsIncludesTrapCardArmed verifies that
+// gs.ActiveTrapCard surfaces "trap_card_armed" on the deployer's leaderboard
+// entry so reconnecting clients see the armed state (Story 5.3 review fix #5).
+func TestCalculateLeaderboard_ActiveEffectsIncludesTrapCardArmed(t *testing.T) {
+	gs := newTestGameState()
+	gs.ActiveTrapCard = &TrapCardState{DeployerHash: "hash-a"}
+
+	entries := gs.CalculateLeaderboard(nil)
+	var foundArmed bool
+	for _, e := range entries {
+		if e.DeviceIDHash == "hash-a" {
+			for _, eff := range e.ActiveEffects {
+				if eff == "trap_card_armed" {
+					foundArmed = true
+				}
+			}
+		}
+		if e.DeviceIDHash == "hash-c" {
+			for _, eff := range e.ActiveEffects {
+				if eff == "trap_card_armed" {
+					t.Error("non-deployer must not surface trap_card_armed")
+				}
+			}
+		}
+	}
+	if !foundArmed {
+		t.Error("expected deployer hash-a to have 'trap_card_armed' in ActiveEffects")
+	}
+}
+
+// TestUndoLastShot_RestoresActiveTrapCard verifies that an undone missed
+// shot which fired a trap restores the armed trap (Story 5.3 review fix #3).
+func TestUndoLastShot_RestoresActiveTrapCard(t *testing.T) {
+	gs := newTestGameState()
+	shooter := gs.CurrentShooterDeviceIDHash()
+
+	// Arm a trap deployed by someone other than the shooter.
+	gs.ActiveTrapCard = &TrapCardState{DeployerHash: "hash-c"}
+
+	if _, err := gs.ProcessShot(shooter, "missed"); err != nil {
+		t.Fatalf("ProcessShot error: %v", err)
+	}
+
+	// Simulate PunishmentStep consuming the trap on the missed shot.
+	gs.ActiveTrapCard = nil
+
+	if err := gs.UndoLastShot(); err != nil {
+		t.Fatalf("UndoLastShot error: %v", err)
+	}
+
+	if gs.ActiveTrapCard == nil {
+		t.Fatal("expected ActiveTrapCard to be restored after undo")
+	}
+	if gs.ActiveTrapCard.DeployerHash != "hash-c" {
+		t.Errorf("expected restored deployer 'hash-c', got %q", gs.ActiveTrapCard.DeployerHash)
+	}
+}
+
+// TestUndoLastShot_NoTrapDoesNotResurrect verifies that undo does not invent
+// a trap when none was armed at the time of the shot.
+func TestUndoLastShot_NoTrapDoesNotResurrect(t *testing.T) {
+	gs := newTestGameState()
+	shooter := gs.CurrentShooterDeviceIDHash()
+
+	// No trap armed.
+	if _, err := gs.ProcessShot(shooter, "missed"); err != nil {
+		t.Fatalf("ProcessShot error: %v", err)
+	}
+	if err := gs.UndoLastShot(); err != nil {
+		t.Fatalf("UndoLastShot error: %v", err)
+	}
+	if gs.ActiveTrapCard != nil {
+		t.Error("undo must not resurrect a trap that was never armed")
+	}
+}
+
 func TestProcessShot_Made_BaseScoring(t *testing.T) {
 	gs := newTestGameState()
 	shooter := gs.CurrentShooterDeviceIDHash() // hash-a

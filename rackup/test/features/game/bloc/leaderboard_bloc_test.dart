@@ -166,5 +166,54 @@ void main() {
         expect(state.shuffleOccurred, isFalse);
       },
     );
+
+    // --- Story 5.3: shuffleOnRankChange surfaces shuffle outside turn ---
+
+    blocTest<LeaderboardBloc, LeaderboardState>(
+      'LeaderboardRefreshed with shuffleOnRankChange surfaces shuffle when '
+      'a rank changed (Story 5.3)',
+      build: LeaderboardBloc.new,
+      act: (bloc) => bloc.add(const LeaderboardRefreshed(
+        shuffleOnRankChange: true,
+        entries: [
+          LeaderboardEntry(
+            deviceIdHash: 'hash-a',
+            displayName: 'Alice',
+            score: 13,
+            streak: 0,
+            streakLabel: '',
+            rank: 1,
+            rankChanged: true,
+          ),
+        ],
+      )),
+      verify: (bloc) {
+        final state = bloc.state as LeaderboardActive;
+        expect(state.shuffleOccurred, isTrue);
+      },
+    );
+
+    blocTest<LeaderboardBloc, LeaderboardState>(
+      'LeaderboardRefreshed with shuffleOnRankChange does NOT shuffle when '
+      'no rank changed',
+      build: LeaderboardBloc.new,
+      act: (bloc) => bloc.add(const LeaderboardRefreshed(
+        shuffleOnRankChange: true,
+        entries: [
+          LeaderboardEntry(
+            deviceIdHash: 'hash-a',
+            displayName: 'Alice',
+            score: 13,
+            streak: 0,
+            streakLabel: '',
+            rank: 1,
+          ),
+        ],
+      )),
+      verify: (bloc) {
+        final state = bloc.state as LeaderboardActive;
+        expect(state.shuffleOccurred, isFalse);
+      },
+    );
   });
 }

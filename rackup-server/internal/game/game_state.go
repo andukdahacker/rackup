@@ -21,6 +21,11 @@ type GamePlayer struct {
 	Streak       int
 	IsReferee    bool
 	HeldItem     *string // current power-up item (nil = no item)
+	// OffHanded marks a player whose next shot must be taken with their
+	// non-dominant hand (Blue Shell secondary effect, Story 5.3). The
+	// server tracks the flag for display purposes; enforcement is social.
+	// Cleared at the start of ProcessShot when the affected player shoots.
+	OffHanded bool
 }
 
 // ClearItem removes the player's held item (for deployment in Story 5.2).
@@ -51,15 +56,26 @@ type GameState struct {
 	Players             map[string]*GamePlayer
 	GamePhase           string
 
+	// ActiveTrapCard, when non-nil, holds the deployer of an armed Trap
+	// Card. The next missed shot from any player other than the deployer
+	// triggers PunishmentStep's trap branch which assigns a spicy-tier
+	// punishment and clears this field. (Story 5.3, Trap Card / FR36f.)
+	// Trap Card overwrite: if a second trap is deployed while one is
+	// active, the new one replaces the old (use-it-or-lose-it). Active
+	// traps simply expire when the GameState is discarded at game end.
+	ActiveTrapCard *TrapCardState
+
 	// Undo tracking.
 	LastShotResult      string    // "made" or "missed"; empty if no shot yet
 	LastShotTime        time.Time // when the last shot was processed
 	lastShooterHash     string    // who took the last shot
 	lastScoreDelta      int       // points awarded on last shot (for undo)
-	lastStreakBefore     int       // streak before last shot (for undo)
-	lastShooterIdxBefore int      // currentShooterIndex before AdvanceTurn
-	lastRoundBefore      int      // currentRound before AdvanceTurn
-	lastHeldItemBefore   *string  // held item before last shot (for undo)
+	lastStreakBefore     int            // streak before last shot (for undo)
+	lastShooterIdxBefore int            // currentShooterIndex before AdvanceTurn
+	lastRoundBefore      int            // currentRound before AdvanceTurn
+	lastHeldItemBefore   *string        // held item before last shot (for undo)
+	lastOffHandedBefore  bool           // off-handed flag before last shot (for undo)
+	lastTrapCardBefore   *TrapCardState // armed trap before last shot (for undo)
 }
 
 // NewGameState creates a GameState from the current room players.
@@ -170,12 +186,28 @@ func (gs *GameState) ProcessShot(shooterHash string, result string) (*TurnResult
 		return nil, errors.New("player not found")
 	}
 
-	// Save undo state.
+	// Save undo state (capture off-handed flag BEFORE clearing it so undo
+	// can restore the marker; capture armed trap BEFORE PunishmentStep
+	// runs so a referee undo restores a trap consumed by this miss).
 	gs.lastShooterHash = shooterHash
 	gs.lastStreakBefore = player.Streak
 	gs.lastShooterIdxBefore = gs.CurrentShooterIndex
 	gs.lastRoundBefore = gs.CurrentRound
 	gs.lastHeldItemBefore = player.HeldItem
+	gs.lastOffHandedBefore = player.OffHanded
+	if gs.ActiveTrapCard != nil {
+		// Copy the value so a later mutation through ActiveTrapCard does
+		// not retroactively change the snapshot.
+		trapCopy := *gs.ActiveTrapCard
+		gs.lastTrapCardBefore = &trapCopy
+	} else {
+		gs.lastTrapCardBefore = nil
+	}
+
+	// Consume any off-handed flag (Blue Shell) — the shot now in flight
+	// is the off-handed shot the flag was tracking. Enforcement is
+	// social; we just clear the marker so subsequent turns are normal.
+	player.OffHanded = false
 
 	// Calculate score.
 	var points int
@@ -236,10 +268,13 @@ func (gs *GameState) UndoLastShot() error {
 		return errors.New("player not found for undo")
 	}
 
-	// Revert score, streak, and held item.
+	// Revert score, streak, held item, off-handed flag, and any Trap Card
+	// that may have been consumed by PunishmentStep during the undone shot.
 	player.Score -= gs.lastScoreDelta
 	player.Streak = gs.lastStreakBefore
 	player.HeldItem = gs.lastHeldItemBefore
+	player.OffHanded = gs.lastOffHandedBefore
+	gs.ActiveTrapCard = gs.lastTrapCardBefore
 
 	// Revert turn advancement.
 	gs.CurrentShooterIndex = gs.lastShooterIdxBefore
@@ -259,6 +294,8 @@ func (gs *GameState) UndoLastShot() error {
 	gs.lastShooterIdxBefore = 0
 	gs.lastRoundBefore = 0
 	gs.lastHeldItemBefore = nil
+	gs.lastOffHandedBefore = false
+	gs.lastTrapCardBefore = nil
 
 	return nil
 }

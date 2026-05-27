@@ -39,6 +39,12 @@ type ChainContext struct {
 	Punishment     string // drawn punishment text (empty if shot was made)
 	PunishmentTier string // "mild", "medium", "spicy", "custom" (empty if no punishment)
 
+	// Populated by punishment_step when a missed shot triggers an active
+	// Trap Card. The deployer's hash is exposed so clients can render
+	// "[Victim] triggered [Deployer]'s Trap Card!".
+	TrapCardActivated    bool
+	TrapCardDeployerHash string
+
 	// Populated by item_drop_step.
 	ItemDrop *ItemDropResult // nil when no item dropped
 
@@ -58,6 +64,10 @@ type LeaderboardEntry struct {
 	StreakLabel   string `json:"streakLabel"`
 	Rank         int    `json:"rank"`
 	RankChanged  bool   `json:"rankChanged"`
+	// ActiveEffects lists status flags currently applied to the player
+	// (e.g. "off_handed"). Surfaced on every leaderboard broadcast so a
+	// reconnecting client can render statuses without replaying history.
+	ActiveEffects []string `json:"activeEffects,omitempty"`
 }
 
 // ConsequenceChain executes a deterministic pipeline of steps after a shot.
@@ -225,17 +235,32 @@ func StreakLabel(streak int) string {
 // CalculateLeaderboard returns non-referee players sorted by score descending with ranks.
 // If previous is non-nil, RankChanged is set for players whose rank differs.
 func (gs *GameState) CalculateLeaderboard(previous []LeaderboardEntry) []LeaderboardEntry {
+	// trap_card_armed is sourced from gs.ActiveTrapCard so the flag
+	// survives reconnection — see Story 5.3 review fix #5. Without this,
+	// a client that joins after the deploy never learns a trap is armed.
+	trapDeployerHash := ""
+	if gs.ActiveTrapCard != nil {
+		trapDeployerHash = gs.ActiveTrapCard.DeployerHash
+	}
 	entries := make([]LeaderboardEntry, 0, len(gs.Players))
 	for _, player := range gs.Players {
 		if player.IsReferee {
 			continue
 		}
+		var active []string
+		if player.OffHanded {
+			active = append(active, "off_handed")
+		}
+		if player.DeviceIDHash == trapDeployerHash {
+			active = append(active, "trap_card_armed")
+		}
 		entries = append(entries, LeaderboardEntry{
-			DeviceIDHash: player.DeviceIDHash,
-			DisplayName:  player.DisplayName,
-			Score:        player.Score,
-			Streak:       player.Streak,
+			DeviceIDHash:  player.DeviceIDHash,
+			DisplayName:   player.DisplayName,
+			Score:         player.Score,
+			Streak:        player.Streak,
 			StreakLabel:   StreakLabel(player.Streak),
+			ActiveEffects: active,
 		})
 	}
 

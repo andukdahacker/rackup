@@ -1470,5 +1470,315 @@ void main() {
       expect(event.text, contains('fizzled'));
       listener.dispose();
     });
+
+    // --- Story 5.3: Offensive Item Effects ---
+
+    test('item.deployed Blue Shell event feed text describes effect',
+        () async {
+      final listener = GameMessageListener(
+        webSocketCubit: mockWsCubit,
+        gameBloc: gameBloc,
+        leaderboardBloc: leaderboardBloc,
+        eventFeedCubit: eventFeedCubit,
+        itemBloc: itemBloc,
+        itemDeploymentEventsCubit: itemDeploymentEventsCubit,
+        localDeviceIdHash: 'other-hash',
+        soundManager: soundManager,
+      );
+
+      mockWsCubit.emitMessage(Message(
+        action: 'item.deployed',
+        payload: {
+          'item': 'blue_shell',
+          'deployerId': 'deployer-hash',
+          'targetId': 'target-hash',
+          'leaderboard': [
+            {
+              'deviceIdHash': 'deployer-hash',
+              'displayName': 'Alice',
+              'score': 10,
+              'streak': 0,
+              'streakLabel': '',
+              'rank': 1,
+            },
+            {
+              'deviceIdHash': 'target-hash',
+              'displayName': 'Bob',
+              'score': 7,
+              'streak': 0,
+              'streakLabel': '',
+              'rank': 2,
+              'activeEffects': ['off_handed'],
+            },
+          ],
+          'effectResult': {
+            'effectType': 'blue_shell',
+            'scoreChanges': {'target-hash': -3},
+            'statusEffects': {
+              'target-hash': ['off_handed'],
+            },
+          },
+        },
+      ));
+      await Future<void>.delayed(Duration.zero);
+
+      expect(eventFeedCubit.state.events, isNotEmpty);
+      final event = eventFeedCubit.state.events.first;
+      expect(event.text, contains('Bob'));
+      expect(event.text, contains('Blue Shell'));
+      expect(event.text, contains('off-handed'));
+      listener.dispose();
+    });
+
+    test('item.deployed Score Steal event feed text describes amount',
+        () async {
+      final listener = GameMessageListener(
+        webSocketCubit: mockWsCubit,
+        gameBloc: gameBloc,
+        leaderboardBloc: leaderboardBloc,
+        eventFeedCubit: eventFeedCubit,
+        itemBloc: itemBloc,
+        itemDeploymentEventsCubit: itemDeploymentEventsCubit,
+        localDeviceIdHash: 'other-hash',
+        soundManager: soundManager,
+      );
+
+      mockWsCubit.emitMessage(Message(
+        action: 'item.deployed',
+        payload: {
+          'item': 'score_steal',
+          'deployerId': 'deployer-hash',
+          'targetId': 'target-hash',
+          'leaderboard': [
+            {
+              'deviceIdHash': 'deployer-hash',
+              'displayName': 'Alice',
+              'score': 9,
+              'streak': 0,
+              'streakLabel': '',
+              'rank': 1,
+            },
+            {
+              'deviceIdHash': 'target-hash',
+              'displayName': 'Bob',
+              'score': 7,
+              'streak': 0,
+              'streakLabel': '',
+              'rank': 2,
+            },
+          ],
+          'effectResult': {
+            'effectType': 'score_steal',
+            'scoreChanges': {
+              'deployer-hash': 5,
+              'target-hash': -5,
+            },
+          },
+        },
+      ));
+      await Future<void>.delayed(Duration.zero);
+
+      final event = eventFeedCubit.state.events.first;
+      expect(event.text, contains('Alice'));
+      expect(event.text, contains('5'));
+      expect(event.text, contains('Bob'));
+      listener.dispose();
+    });
+
+    test('item.deployed updates leaderboard entries with active effects',
+        () async {
+      final listener = GameMessageListener(
+        webSocketCubit: mockWsCubit,
+        gameBloc: gameBloc,
+        leaderboardBloc: leaderboardBloc,
+        eventFeedCubit: eventFeedCubit,
+        itemBloc: itemBloc,
+        itemDeploymentEventsCubit: itemDeploymentEventsCubit,
+        localDeviceIdHash: 'other-hash',
+        soundManager: soundManager,
+      );
+
+      mockWsCubit.emitMessage(Message(
+        action: 'item.deployed',
+        payload: {
+          'item': 'blue_shell',
+          'deployerId': 'deployer-hash',
+          'targetId': 'target-hash',
+          'leaderboard': [
+            {
+              'deviceIdHash': 'target-hash',
+              'displayName': 'Bob',
+              'score': 7,
+              'streak': 0,
+              'streakLabel': '',
+              'rank': 1,
+              'activeEffects': ['off_handed'],
+            },
+          ],
+        },
+      ));
+      await Future<void>.delayed(Duration.zero);
+
+      final state = leaderboardBloc.state;
+      expect(state, isA<LeaderboardActive>());
+      final active = state as LeaderboardActive;
+      expect(active.entries.first.activeEffects, contains('off_handed'));
+      listener.dispose();
+    });
+
+    test('turn_complete with trapCardActivated emits trap event feed entry',
+        () async {
+      final listener = GameMessageListener(
+        webSocketCubit: mockWsCubit,
+        gameBloc: gameBloc,
+        leaderboardBloc: leaderboardBloc,
+        eventFeedCubit: eventFeedCubit,
+        itemBloc: itemBloc,
+        itemDeploymentEventsCubit: itemDeploymentEventsCubit,
+        localDeviceIdHash: 'local-hash',
+        soundManager: soundManager,
+      );
+
+      mockWsCubit.emitMessage(Message(
+        action: 'game.turn_complete',
+        payload: {
+          'shooterHash': 'victim-hash',
+          'result': 'missed',
+          'pointsAwarded': 0,
+          'newScore': 4,
+          'newStreak': 0,
+          'currentShooterHash': 'next-hash',
+          'currentRound': 3,
+          'isGameOver': false,
+          'streakLabel': '',
+          'streakMilestone': false,
+          'leaderboard': [
+            {
+              'deviceIdHash': 'victim-hash',
+              'displayName': 'Victim',
+              'score': 4,
+              'streak': 0,
+              'streakLabel': '',
+              'rank': 2,
+            },
+            {
+              'deviceIdHash': 'deployer-hash',
+              'displayName': 'Trapper',
+              'score': 9,
+              'streak': 0,
+              'streakLabel': '',
+              'rank': 1,
+            },
+          ],
+          'cascadeProfile': 'spicy',
+          'isTriplePoints': false,
+          'punishment': {
+            'text': 'Sing happy birthday to a stranger',
+            'tier': 'spicy',
+          },
+          'trapCardActivated': true,
+          'trapCardDeployerHash': 'deployer-hash',
+        },
+      ));
+      await Future<void>.delayed(Duration.zero);
+
+      // Two events expected: trap trigger + punishment text.
+      final texts = eventFeedCubit.state.events.map((e) => e.text).toList();
+      final trapText = texts.firstWhere(
+        (t) => t.contains('Trap Card'),
+        orElse: () => '',
+      );
+      expect(trapText, isNot(isEmpty));
+      expect(trapText, contains('Victim'));
+      expect(trapText, contains('Trapper'));
+      listener.dispose();
+    });
+
+    test('eventFeedTextForDeploy maps each offensive item type', () {
+      final blueShell = ItemDeployedPayload(
+        item: 'blue_shell',
+        deployerId: 'd',
+        targetId: 't',
+        effectResult: const EffectResultPayload(
+          effectType: 'blue_shell',
+          scoreChanges: {'t': -3},
+        ),
+      );
+      expect(
+        GameMessageListener.eventFeedTextForDeployForTest(
+          payload: blueShell,
+          deployerName: 'D',
+          targetName: 'T',
+        ),
+        contains('Blue Shell'),
+      );
+
+      final streakBreaker = ItemDeployedPayload(
+        item: 'streak_breaker',
+        deployerId: 'd',
+        targetId: 't',
+        effectResult: const EffectResultPayload(effectType: 'streak_breaker'),
+      );
+      expect(
+        GameMessageListener.eventFeedTextForDeployForTest(
+          payload: streakBreaker,
+          deployerName: 'D',
+          targetName: 'T',
+        ),
+        contains('streak'),
+      );
+
+      final reverse = ItemDeployedPayload(
+        item: 'reverse',
+        deployerId: 'd',
+        targetId: 't',
+        effectResult: const EffectResultPayload(effectType: 'reverse'),
+      );
+      expect(
+        GameMessageListener.eventFeedTextForDeployForTest(
+          payload: reverse,
+          deployerName: 'D',
+          targetName: 'T',
+        ),
+        contains('swapped'),
+      );
+
+      final trap = ItemDeployedPayload(
+        item: 'trap_card',
+        deployerId: 'd',
+        effectResult: const EffectResultPayload(effectType: 'trap_card'),
+      );
+      expect(
+        GameMessageListener.eventFeedTextForDeployForTest(
+          payload: trap,
+          deployerName: 'D',
+          targetName: '',
+        ),
+        contains('Trap Card'),
+      );
+    });
+
+    test(
+        'EffectResultPayload round-trips through ItemDeployedPayload JSON',
+        () {
+      final json = {
+        'item': 'blue_shell',
+        'deployerId': 'd',
+        'targetId': 't',
+        'leaderboard': <Map<String, dynamic>>[],
+        'effectResult': {
+          'effectType': 'blue_shell',
+          'scoreChanges': {'t': -3},
+          'statusEffects': {
+            't': ['off_handed'],
+          },
+        },
+      };
+      final decoded = ItemDeployedPayload.fromJson(json);
+      expect(decoded.effectResult, isNotNull);
+      expect(decoded.effectResult!.effectType, 'blue_shell');
+      expect(decoded.effectResult!.scoreChanges['t'], -3);
+      expect(decoded.effectResult!.statusEffects['t']!.first, 'off_handed');
+    });
   });
 }

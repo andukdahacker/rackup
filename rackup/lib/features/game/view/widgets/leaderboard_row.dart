@@ -186,6 +186,19 @@ class _LeaderboardRowState extends State<LeaderboardRow> {
                         : PlayerNameTagState.normal,
                   ),
                 ),
+                if (widget.entry.activeEffects.contains('off_handed'))
+                  const Padding(
+                    padding: EdgeInsets.only(right: 6),
+                    child: Tooltip(
+                      message: 'Off-handed next shot',
+                      child: Icon(
+                        Icons.back_hand,
+                        size: 14,
+                        color: RackUpColors.itemBlue,
+                        semanticLabel: 'Off-handed',
+                      ),
+                    ),
+                  ),
                 if (widget.entry.streakLabel.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(right: 8),

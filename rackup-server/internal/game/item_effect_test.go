@@ -136,6 +136,76 @@ func TestItemRegistry_RequiresTargetField(t *testing.T) {
 	}
 }
 
+func TestEffectResult_StructFields(t *testing.T) {
+	r := &EffectResult{
+		EffectType:    ItemBlueshell,
+		ScoreChanges:  map[string]int{"a": -3},
+		StreakChanges: map[string]int{"a": -2},
+		StatusEffects: map[string][]string{"a": {"off_handed"}},
+	}
+	if r.EffectType != ItemBlueshell {
+		t.Errorf("EffectType: got %q", r.EffectType)
+	}
+	if r.ScoreChanges["a"] != -3 {
+		t.Errorf("ScoreChanges: got %v", r.ScoreChanges)
+	}
+}
+
+type fakeEffect struct{}
+
+func (fakeEffect) Execute(_ *GameState, _ string, _ string) (*EffectResult, error) {
+	return &EffectResult{EffectType: "fake"}, nil
+}
+func (fakeEffect) RequiresTarget() bool { return false }
+func (fakeEffect) RequiresVote() bool   { return false }
+
+func TestRegisterItemEffect_LookupRoundTrip(t *testing.T) {
+	const key = "fake_test_effect"
+	if _, ok := LookupItemEffect(key); ok {
+		t.Fatal("precondition: fake key should not be registered")
+	}
+	RegisterItemEffect(key, fakeEffect{})
+	defer delete(itemEffectRegistry, key)
+
+	got, ok := LookupItemEffect(key)
+	if !ok {
+		t.Fatal("expected fake effect to be registered")
+	}
+	if _, ok := got.(fakeEffect); !ok {
+		t.Errorf("expected fakeEffect type, got %T", got)
+	}
+}
+
+func TestRegisterItemEffect_DuplicatePanics(t *testing.T) {
+	const key = "fake_dup_effect"
+	if _, ok := LookupItemEffect(key); ok {
+		t.Fatal("precondition: dup key should not be registered")
+	}
+	RegisterItemEffect(key, fakeEffect{})
+	defer delete(itemEffectRegistry, key)
+
+	defer func() {
+		if r := recover(); r == nil {
+			t.Error("expected panic on duplicate RegisterItemEffect call")
+		}
+	}()
+	RegisterItemEffect(key, fakeEffect{})
+}
+
+func TestTrapCardState_Fields(t *testing.T) {
+	t1 := TrapCardState{DeployerHash: "abc"}
+	if t1.DeployerHash != "abc" {
+		t.Errorf("DeployerHash: got %q", t1.DeployerHash)
+	}
+}
+
+func TestGamePlayer_OffHandedFieldDefaultsFalse(t *testing.T) {
+	p := &GamePlayer{}
+	if p.OffHanded {
+		t.Error("expected OffHanded default false")
+	}
+}
+
 func TestGamePlayer_HeldItem(t *testing.T) {
 	player := &GamePlayer{DeviceIDHash: "p1", DisplayName: "Test"}
 

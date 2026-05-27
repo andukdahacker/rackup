@@ -412,6 +412,8 @@ class TurnCompletePayload {
     this.recordThis = false,
     this.recordThisSubtext = '',
     this.recordThisTargetHash = '',
+    this.trapCardActivated = false,
+    this.trapCardDeployerHash = '',
   });
 
   /// Creates from JSON map.
@@ -449,6 +451,8 @@ class TurnCompletePayload {
       recordThis: json['recordThis'] as bool? ?? false,
       recordThisSubtext: json['recordThisSubtext'] as String? ?? '',
       recordThisTargetHash: json['recordThisTargetHash'] as String? ?? '',
+      trapCardActivated: json['trapCardActivated'] as bool? ?? false,
+      trapCardDeployerHash: json['trapCardDeployerHash'] as String? ?? '',
     );
   }
 
@@ -508,6 +512,12 @@ class TurnCompletePayload {
 
   /// Device ID hash of the player to exclude from the alert.
   final String recordThisTargetHash;
+
+  /// True when this missed shot triggered an active Trap Card (Story 5.3).
+  final bool trapCardActivated;
+
+  /// Device ID hash of the player whose Trap Card was triggered.
+  final String trapCardDeployerHash;
 }
 
 /// Wire payload for a single leaderboard entry.
@@ -522,6 +532,7 @@ class LeaderboardEntryPayload {
     required this.streakLabel,
     required this.rank,
     this.rankChanged = false,
+    this.activeEffects = const [],
   });
 
   /// Creates from JSON map.
@@ -534,6 +545,9 @@ class LeaderboardEntryPayload {
       streakLabel: json['streakLabel'] as String? ?? '',
       rank: json['rank'] as int,
       rankChanged: json['rankChanged'] as bool? ?? false,
+      activeEffects: (json['activeEffects'] as List<dynamic>?)
+              ?.cast<String>() ??
+          const [],
     );
   }
 
@@ -557,6 +571,72 @@ class LeaderboardEntryPayload {
 
   /// Whether the player's rank changed this turn.
   final bool rankChanged;
+
+  /// Status flags currently applied to the player (e.g. "off_handed").
+  /// Surfaced on every leaderboard broadcast so reconnecting clients
+  /// can render statuses without replaying message history.
+  final List<String> activeEffects;
+}
+
+/// Effect outcome for an item deployment (Story 5.3).
+/// SYNC WITH: rackup-server/internal/protocol/messages.go (EffectResultPayload)
+class EffectResultPayload {
+  /// Creates an [EffectResultPayload].
+  const EffectResultPayload({
+    required this.effectType,
+    this.scoreChanges = const {},
+    this.streakChanges = const {},
+    this.statusEffects = const {},
+  });
+
+  /// Creates from JSON map.
+  ///
+  /// Defensively tolerates null/missing values matching the rest of the
+  /// codebase's parsing style — Go marshals nil slice/map values inside a
+  /// map as JSON `null`, so a future effect emitting `{hash: null}` for
+  /// statusEffects must not crash the message subscription
+  /// (Story 5.3 review fixes #8/#9).
+  factory EffectResultPayload.fromJson(Map<String, dynamic> json) {
+    Map<String, int> mapInt(String key) {
+      final raw = json[key] as Map<String, dynamic>?;
+      if (raw == null) return const {};
+      final result = <String, int>{};
+      raw.forEach((k, v) {
+        if (v is num) result[k] = v.toInt();
+      });
+      return result;
+    }
+
+    Map<String, List<String>> mapListString(String key) {
+      final raw = json[key] as Map<String, dynamic>?;
+      if (raw == null) return const {};
+      final result = <String, List<String>>{};
+      raw.forEach((k, v) {
+        final list = v as List<dynamic>?;
+        result[k] = list == null ? const <String>[] : list.cast<String>();
+      });
+      return result;
+    }
+
+    return EffectResultPayload(
+      effectType: json['effectType'] as String? ?? '',
+      scoreChanges: mapInt('scoreChanges'),
+      streakChanges: mapInt('streakChanges'),
+      statusEffects: mapListString('statusEffects'),
+    );
+  }
+
+  /// Item type constant (e.g. "blue_shell").
+  final String effectType;
+
+  /// Score deltas keyed by device ID hash.
+  final Map<String, int> scoreChanges;
+
+  /// Streak deltas keyed by device ID hash (negative on resets).
+  final Map<String, int> streakChanges;
+
+  /// Status effect flags keyed by device ID hash.
+  final Map<String, List<String>> statusEffects;
 }
 
 /// Wire payload for client→server item.deploy.
@@ -587,9 +667,14 @@ class ItemDeployedPayload {
     required this.deployerId,
     this.targetId,
     this.leaderboard = const [],
+    this.effectResult,
+    this.cascadeProfile = 'routine',
   });
 
   /// Creates from JSON map.
+  ///
+  /// Required fields tolerate null defensively so a malformed broadcast
+  /// cannot crash the WebSocket subscription (Story 5.3 review fix #11).
   factory ItemDeployedPayload.fromJson(Map<String, dynamic> json) {
     final leaderboardList = (json['leaderboard'] as List<dynamic>?)
             ?.map(
@@ -598,11 +683,16 @@ class ItemDeployedPayload {
             )
             .toList() ??
         const [];
+    final effectJson = json['effectResult'] as Map<String, dynamic>?;
     return ItemDeployedPayload(
-      item: json['item'] as String,
-      deployerId: json['deployerId'] as String,
+      item: json['item'] as String? ?? '',
+      deployerId: json['deployerId'] as String? ?? '',
       targetId: json['targetId'] as String?,
       leaderboard: leaderboardList,
+      effectResult: effectJson != null
+          ? EffectResultPayload.fromJson(effectJson)
+          : null,
+      cascadeProfile: json['cascadeProfile'] as String? ?? 'routine',
     );
   }
 
@@ -617,6 +707,15 @@ class ItemDeployedPayload {
 
   /// Current leaderboard snapshot.
   final List<LeaderboardEntryPayload> leaderboard;
+
+  /// Server-applied effect outcome (Story 5.3). Null when the deployed item
+  /// has no registered effect implementation (e.g. defensive items in 5.4).
+  final EffectResultPayload? effectResult;
+
+  /// Cascade timing profile that drives client-side cinematic overlays.
+  /// Defaults to "routine"; Blue Shell escalates to "spicy" so the
+  /// existing Eruption-pattern overlays fire on impact (AC#1).
+  final String cascadeProfile;
 }
 
 /// Wire payload for server→client item.fizzled (deployer only).

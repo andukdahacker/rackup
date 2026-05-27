@@ -2140,3 +2140,253 @@ func TestItemDeploy_UnknownItemActionReturnsError(t *testing.T) {
 		t.Errorf("expected UNKNOWN_ACTION, got %q", errPayload.Code)
 	}
 }
+
+// --- Story 5.3: Offensive Item Effects Integration Tests ---
+
+// drainItemDeployedFromAll consumes the item.deployed broadcast from all
+// three test connections and returns the deployer's payload for inspection.
+func drainItemDeployedFromAll(t *testing.T, conns ...*websocket.Conn) protocol.ItemDeployedPayload {
+	t.Helper()
+	var payload protocol.ItemDeployedPayload
+	for i, conn := range conns {
+		msg := readMessage(t, conn)
+		if msg.Action != protocol.ActionItemDeployed {
+			t.Fatalf("conn %d: expected item.deployed, got %q", i, msg.Action)
+		}
+		if i == 0 {
+			if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+		}
+	}
+	return payload
+}
+
+func TestItemDeploy_BlueShellAppliesEffect(t *testing.T) {
+	r, cancel, serverConn1, serverConn2, serverConn3, _ := setupStartedThreePlayerRoom(t)
+	defer cancel()
+
+	// Pre-load player3's score so we can verify the -3 deduction.
+	r.mu.Lock()
+	r.gameState.Players["player3"].Score = 10
+	r.mu.Unlock()
+
+	giveHeldItem(t, r, "host-hash", game.ItemBlueshell)
+	sendItemDeploy(t, r, "host-hash", game.ItemBlueshell, "player3")
+
+	payload := drainItemDeployedFromAll(t, serverConn1, serverConn2, serverConn3)
+
+	if payload.EffectResult == nil {
+		t.Fatal("expected EffectResult on item.deployed")
+	}
+	if payload.EffectResult.EffectType != game.ItemBlueshell {
+		t.Errorf("EffectType: got %q", payload.EffectResult.EffectType)
+	}
+	if payload.EffectResult.ScoreChanges["player3"] != -3 {
+		t.Errorf("expected ScoreChanges[player3] = -3, got %d", payload.EffectResult.ScoreChanges["player3"])
+	}
+
+	// Confirm server state was actually mutated.
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.gameState.Players["player3"].Score != 7 {
+		t.Errorf("expected player3.Score = 7, got %d", r.gameState.Players["player3"].Score)
+	}
+	if !r.gameState.Players["player3"].OffHanded {
+		t.Error("expected player3.OffHanded = true")
+	}
+	// Leaderboard broadcast should carry the off-handed flag too.
+	var foundOff bool
+	for _, e := range payload.Leaderboard {
+		if e.DeviceIDHash == "player3" {
+			for _, eff := range e.ActiveEffects {
+				if eff == "off_handed" {
+					foundOff = true
+				}
+			}
+		}
+	}
+	if !foundOff {
+		t.Error("expected leaderboard entry for player3 to include off_handed in ActiveEffects")
+	}
+}
+
+func TestItemDeploy_ScoreStealTransfersPoints(t *testing.T) {
+	r, cancel, serverConn1, serverConn2, serverConn3, _ := setupStartedThreePlayerRoom(t)
+	defer cancel()
+
+	r.mu.Lock()
+	r.gameState.Players["host-hash"].Score = 4
+	r.gameState.Players["player3"].Score = 12
+	r.mu.Unlock()
+
+	giveHeldItem(t, r, "host-hash", game.ItemScoreSteal)
+	sendItemDeploy(t, r, "host-hash", game.ItemScoreSteal, "player3")
+
+	payload := drainItemDeployedFromAll(t, serverConn1, serverConn2, serverConn3)
+	if payload.EffectResult == nil {
+		t.Fatal("expected EffectResult")
+	}
+	if payload.EffectResult.ScoreChanges["host-hash"] != 5 || payload.EffectResult.ScoreChanges["player3"] != -5 {
+		t.Errorf("unexpected ScoreChanges: %v", payload.EffectResult.ScoreChanges)
+	}
+
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.gameState.Players["host-hash"].Score != 9 {
+		t.Errorf("expected host score 9, got %d", r.gameState.Players["host-hash"].Score)
+	}
+	if r.gameState.Players["player3"].Score != 7 {
+		t.Errorf("expected player3 score 7, got %d", r.gameState.Players["player3"].Score)
+	}
+}
+
+func TestItemDeploy_StreakBreakerResetsTargetStreak(t *testing.T) {
+	r, cancel, serverConn1, serverConn2, serverConn3, _ := setupStartedThreePlayerRoom(t)
+	defer cancel()
+
+	r.mu.Lock()
+	r.gameState.Players["player3"].Streak = 4
+	r.mu.Unlock()
+
+	giveHeldItem(t, r, "host-hash", game.ItemStreakBreaker)
+	sendItemDeploy(t, r, "host-hash", game.ItemStreakBreaker, "player3")
+
+	payload := drainItemDeployedFromAll(t, serverConn1, serverConn2, serverConn3)
+	if payload.EffectResult == nil || payload.EffectResult.StreakChanges["player3"] != -4 {
+		t.Errorf("expected streak change -4, got %+v", payload.EffectResult)
+	}
+
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.gameState.Players["player3"].Streak != 0 {
+		t.Errorf("expected player3 streak 0, got %d", r.gameState.Players["player3"].Streak)
+	}
+}
+
+func TestItemDeploy_ReverseSwapsScores(t *testing.T) {
+	r, cancel, serverConn1, serverConn2, serverConn3, _ := setupStartedThreePlayerRoom(t)
+	defer cancel()
+
+	r.mu.Lock()
+	r.gameState.Players["host-hash"].Score = 3
+	r.gameState.Players["player3"].Score = 17
+	r.mu.Unlock()
+
+	giveHeldItem(t, r, "host-hash", game.ItemReverse)
+	sendItemDeploy(t, r, "host-hash", game.ItemReverse, "player3")
+
+	drainItemDeployedFromAll(t, serverConn1, serverConn2, serverConn3)
+
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.gameState.Players["host-hash"].Score != 17 {
+		t.Errorf("expected host 17, got %d", r.gameState.Players["host-hash"].Score)
+	}
+	if r.gameState.Players["player3"].Score != 3 {
+		t.Errorf("expected player3 3, got %d", r.gameState.Players["player3"].Score)
+	}
+}
+
+func TestItemDeploy_TrapCardArmsAndOverwrites(t *testing.T) {
+	r, cancel, serverConn1, serverConn2, serverConn3, _ := setupStartedThreePlayerRoom(t)
+	defer cancel()
+
+	// First trap by host.
+	giveHeldItem(t, r, "host-hash", game.ItemTrapCard)
+	sendItemDeploy(t, r, "host-hash", game.ItemTrapCard, "")
+	drainItemDeployedFromAll(t, serverConn1, serverConn2, serverConn3)
+
+	r.mu.RLock()
+	if r.gameState.ActiveTrapCard == nil || r.gameState.ActiveTrapCard.DeployerHash != "host-hash" {
+		r.mu.RUnlock()
+		t.Fatalf("expected host trap, got %+v", r.gameState.ActiveTrapCard)
+	}
+	r.mu.RUnlock()
+
+	// Second trap by player3 should overwrite.
+	giveHeldItem(t, r, "player3", game.ItemTrapCard)
+	sendItemDeploy(t, r, "player3", game.ItemTrapCard, "")
+	drainItemDeployedFromAll(t, serverConn1, serverConn2, serverConn3)
+
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.gameState.ActiveTrapCard == nil || r.gameState.ActiveTrapCard.DeployerHash != "player3" {
+		t.Errorf("expected player3 trap after overwrite, got %+v", r.gameState.ActiveTrapCard)
+	}
+}
+
+func TestItemDeploy_TrapCardFiresOnNextMissBroadcast(t *testing.T) {
+	r, cancel, serverConn1, serverConn2, serverConn3, refereeHash := setupStartedThreePlayerRoom(t)
+	defer cancel()
+
+	// Explicit setup preconditions — guard against future helper changes
+	// that could silently invert the test invariants (Story 5.3 review
+	// fix #13). The test assumes:
+	//   - Host (host-hash) is the current shooter on round 1.
+	//   - Player3 is the trap deployer; must NOT be referee or shooter so
+	//     the trap is armed BEFORE host's miss is processed.
+	r.mu.RLock()
+	if got := r.gameState.CurrentShooterDeviceIDHash(); got != "host-hash" {
+		r.mu.RUnlock()
+		t.Fatalf("precondition: expected current shooter 'host-hash', got %q", got)
+	}
+	if r.gameState.Players["player3"].IsReferee {
+		r.mu.RUnlock()
+		t.Fatal("precondition: player3 must not be referee for this test")
+	}
+	if "player3" == r.gameState.CurrentShooterDeviceIDHash() {
+		r.mu.RUnlock()
+		t.Fatal("precondition: player3 must not be the current shooter")
+	}
+	if refereeHash == "host-hash" {
+		r.mu.RUnlock()
+		t.Fatal("precondition: referee must not be the host (would prevent host from being shooter)")
+	}
+	r.mu.RUnlock()
+
+	// Player3 deploys trap. (Host is current shooter; deployer must be a
+	// non-referee non-shooter so the trap is set BEFORE the host's miss.)
+	giveHeldItem(t, r, "player3", game.ItemTrapCard)
+	sendItemDeploy(t, r, "player3", game.ItemTrapCard, "")
+	drainItemDeployedFromAll(t, serverConn1, serverConn2, serverConn3)
+
+	// Referee confirms the host's missed shot — should trigger the trap.
+	sendConfirmShot(t, r, refereeHash, "missed")
+
+	// Drain turn_complete from all 3 connections; check the trap fields.
+	var captured *protocol.TurnCompletePayload
+	for i, conn := range []*websocket.Conn{serverConn1, serverConn2, serverConn3} {
+		msg := readMessage(t, conn)
+		if msg.Action != protocol.ActionGameTurnComplete {
+			t.Fatalf("conn %d: expected game.turn_complete, got %q", i, msg.Action)
+		}
+		if i == 0 {
+			var p protocol.TurnCompletePayload
+			if err := json.Unmarshal(msg.Payload, &p); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			captured = &p
+		}
+	}
+
+	if captured == nil {
+		t.Fatal("no turn_complete captured")
+	}
+	if !captured.TrapCardActivated {
+		t.Error("expected TrapCardActivated true")
+	}
+	if captured.TrapCardDeployerHash != "player3" {
+		t.Errorf("expected deployer player3, got %q", captured.TrapCardDeployerHash)
+	}
+	if captured.Punishment == nil || captured.Punishment.Tier != game.TierSpicy {
+		t.Errorf("expected spicy-tier punishment from trap, got %+v", captured.Punishment)
+	}
+
+	// Trap should now be cleared on the server.
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.gameState.ActiveTrapCard != nil {
+		t.Error("expected ActiveTrapCard to be cleared after firing")
+	}
+}

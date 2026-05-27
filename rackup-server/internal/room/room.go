@@ -10,6 +10,10 @@ import (
 	"time"
 
 	"github.com/ducdo/rackup-server/internal/game"
+	// Blank import registers all offensive item effects (story 5.3) into
+	// game.itemEffectRegistry via init(). The room package is the sole
+	// importer to keep registration tied to the game runtime.
+	_ "github.com/ducdo/rackup-server/internal/game/items"
 	"github.com/ducdo/rackup-server/internal/protocol"
 )
 
@@ -748,13 +752,14 @@ func (r *Room) broadcastTurnCompleteLocked(chainCtx *game.ChainContext) {
 	leaderboard := make([]protocol.LeaderboardEntry, len(chainCtx.Leaderboard))
 	for i, entry := range chainCtx.Leaderboard {
 		leaderboard[i] = protocol.LeaderboardEntry{
-			DeviceIDHash: entry.DeviceIDHash,
-			DisplayName:  entry.DisplayName,
-			Score:        entry.Score,
-			Streak:       entry.Streak,
+			DeviceIDHash:  entry.DeviceIDHash,
+			DisplayName:   entry.DisplayName,
+			Score:         entry.Score,
+			Streak:        entry.Streak,
 			StreakLabel:   entry.StreakLabel,
-			Rank:         entry.Rank,
-			RankChanged:  entry.RankChanged,
+			Rank:          entry.Rank,
+			RankChanged:   entry.RankChanged,
+			ActiveEffects: entry.ActiveEffects,
 		}
 	}
 
@@ -796,6 +801,8 @@ func (r *Room) broadcastTurnCompleteLocked(chainCtx *game.ChainContext) {
 		RecordThis:            chainCtx.RecordThis,
 		RecordThisSubtext:     chainCtx.RecordThisSubtext,
 		RecordThisTargetHash:  chainCtx.TargetPlayerHash,
+		TrapCardActivated:    chainCtx.TrapCardActivated,
+		TrapCardDeployerHash: chainCtx.TrapCardDeployerHash,
 	})
 	if err != nil {
 		slog.Error("failed to marshal turn_complete", "code", r.code, "error", err)
@@ -914,32 +921,73 @@ func (r *Room) handleItemDeployLocked(deviceHash string, player *game.GamePlayer
 		deployPayload.TargetID = ""
 	}
 
+	// Snapshot leaderboard BEFORE consuming the item / running the effect
+	// so the post-effect recalc can compute rank changes (used by clients
+	// to drive the position-shuffle animation on Score Steal / Reverse).
+	previousLb := r.gameState.CalculateLeaderboard(nil)
+
 	// Consume the item.
 	player.ClearItem()
 
-	// Recalculate leaderboard (no score changes in 5.2, but provides current rankings).
-	gameLeaderboard := r.gameState.CalculateLeaderboard(nil)
+	// Look up effect implementation in the registry. Items without an
+	// implementation (e.g. defensive items, story 5.4) simply broadcast
+	// the deploy with no EffectResult — the client still animates the
+	// deployment but no game state changes.
+	var effectResultPayload *protocol.EffectResultPayload
+	if effect, ok := game.LookupItemEffect(deployPayload.Item); ok {
+		result, err := effect.Execute(r.gameState, deviceHash, deployPayload.TargetID)
+		if err != nil {
+			slog.Warn("item effect execution failed",
+				"code", r.code, "item", deployPayload.Item, "error", err)
+			r.sendItemFizzledLocked(deviceHash, deployPayload.Item, "EFFECT_FAILED")
+			return
+		}
+		if result != nil {
+			effectResultPayload = &protocol.EffectResultPayload{
+				EffectType:    result.EffectType,
+				ScoreChanges:  result.ScoreChanges,
+				StreakChanges: result.StreakChanges,
+				StatusEffects: result.StatusEffects,
+			}
+		}
+	}
+
+	// Recalculate leaderboard AFTER effects have been applied so the
+	// broadcast carries post-effect scores, streaks, and active flags.
+	gameLeaderboard := r.gameState.CalculateLeaderboard(previousLb)
 
 	// Convert to protocol leaderboard entries.
 	protoLeaderboard := make([]protocol.LeaderboardEntry, len(gameLeaderboard))
 	for i, entry := range gameLeaderboard {
 		protoLeaderboard[i] = protocol.LeaderboardEntry{
-			DeviceIDHash: entry.DeviceIDHash,
-			DisplayName:  entry.DisplayName,
-			Score:        entry.Score,
-			Streak:       entry.Streak,
+			DeviceIDHash:  entry.DeviceIDHash,
+			DisplayName:   entry.DisplayName,
+			Score:         entry.Score,
+			Streak:        entry.Streak,
 			StreakLabel:   entry.StreakLabel,
-			Rank:         entry.Rank,
-			RankChanged:  entry.RankChanged,
+			Rank:          entry.Rank,
+			RankChanged:   entry.RankChanged,
+			ActiveEffects: entry.ActiveEffects,
 		}
+	}
+
+	// Cascade profile for item deploys: Blue Shell escalates to "spicy"
+	// to trigger The Eruption animation pattern on the client (Story 5.3
+	// AC#1, review fix #4). Other items use "routine" — clients can
+	// override per-item if future stories add their own cinematic.
+	cascadeProfile := "routine"
+	if deployPayload.Item == game.ItemBlueshell {
+		cascadeProfile = "spicy"
 	}
 
 	// Broadcast item.deployed to ALL players.
 	deployedPayload, err := json.Marshal(protocol.ItemDeployedPayload{
-		Item:        deployPayload.Item,
-		DeployerID:  deviceHash,
-		TargetID:    deployPayload.TargetID,
-		Leaderboard: protoLeaderboard,
+		Item:           deployPayload.Item,
+		DeployerID:     deviceHash,
+		TargetID:       deployPayload.TargetID,
+		Leaderboard:    protoLeaderboard,
+		EffectResult:   effectResultPayload,
+		CascadeProfile: cascadeProfile,
 	})
 	if err != nil {
 		slog.Error("failed to marshal item.deployed", "code", r.code, "error", err)
